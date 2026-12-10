@@ -232,7 +232,8 @@ export const bearerAuth = (expectedToken: string): express.RequestHandler => {
     const reason = !req.headers.authorization
       ? 'missing Authorization header'
       : scheme?.toLowerCase() !== 'bearer'
-        ? `unsupported Authorization scheme "${scheme}"`
+        ? // Not the scheme itself: a token sent without "Bearer " lands in it.
+          'unsupported Authorization scheme (expected Bearer)'
         : !presented
           ? 'malformed bearer credential'
           : !secretsMatch(presented, expectedToken)

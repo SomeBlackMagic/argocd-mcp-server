@@ -14,6 +14,7 @@ import {
   resolveListenerSecurity,
   type ListenerSecurity
 } from './security.js';
+import { logger } from '../logging/logging.js';
 
 // The listener's exposure boundary: what it binds, which Host and Origin values
 // it accepts, whether it demands an inbound token, and that a configuration it
@@ -575,6 +576,34 @@ test('a configured inbound token is required on every request', async () => {
       assert.equal(res.status, 200, `"${header}" is accepted`);
     }
   } finally {
+    await close();
+  }
+});
+
+test('a rejected Authorization value never reaches the log', async () => {
+  // A token sent without "Bearer " is parsed as the scheme; the rejection reason
+  // must not quote it.
+  const { port, close } = await startGuardedApp((port) =>
+    resolveListenerSecurity({ port, authToken: 'inbound-secret' })
+  );
+  const logged: string[] = [];
+  const warn = logger.warn.bind(logger);
+  logger.warn = ((...args: unknown[]) => {
+    logged.push(JSON.stringify(args));
+  }) as typeof logger.warn;
+  try {
+    for (const authorization of ['leaked-token-value', 'Bearer leaked-token-value']) {
+      const res = await request(port, {
+        host: `localhost:${port}`,
+        authorization,
+        'content-type': 'application/json'
+      });
+      assert.equal(res.status, 401);
+    }
+    assert.ok(logged.length >= 2, 'the rejections were logged');
+    assert.ok(!logged.some((line) => line.includes('leaked-token-value')), logged.join('\n'));
+  } finally {
+    logger.warn = warn;
     await close();
   }
 });
