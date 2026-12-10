@@ -146,7 +146,26 @@ export const instrumentTransport = (
       }
       l.info(fields, tool ? `MCP request tools/call ${tool}` : `MCP request ${method}`);
     } else if (isNotification(message)) {
-      const { method } = message as JsonRpcRequestLike;
+      const { method, params } = message as JsonRpcRequestLike;
+      if (method === 'notifications/cancelled') {
+        // A cancelled request gets no response, so it leaves pending here.
+        const requestId = params?.requestId as string | number | undefined;
+        const request = requestId !== undefined ? pending.get(requestId) : undefined;
+        if (request) {
+          pending.delete(requestId!);
+          const fields: Record<string, unknown> = {
+            rpc: 'cancelled',
+            id: requestId,
+            method: request.method,
+            durationMs: Math.round((performance.now() - request.startedAt) * 10) / 10,
+            reason: params?.reason
+          };
+          if (request.tool) fields.tool = request.tool;
+          const label = request.tool ? `tools/call ${request.tool}` : request.method;
+          l.info(fields, `MCP request ${label} cancelled by the client`);
+          return;
+        }
+      }
       l.debug({ rpc: 'notification', direction: 'in', method }, `MCP notification ${method}`);
     } else if (isResponse(message)) {
       // A reply to a request this server sent the client (sampling, elicitation, ping).

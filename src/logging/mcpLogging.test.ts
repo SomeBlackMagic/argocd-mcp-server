@@ -110,3 +110,29 @@ test('logs JSON-RPC errors and honours MCP_LOG_PAYLOADS=false', async () => {
     delete process.env.MCP_LOG_PAYLOADS;
   }
 });
+
+test('a cancelled request is logged and no longer tracked as unanswered', async () => {
+  const { log, lines } = capture();
+  const { transport } = fakeTransport();
+  instrumentTransport(transport, { transport: 'stdio' }, log);
+  transport.onmessage!({
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'tools/call',
+    params: { name: 'sync_application', arguments: {} }
+  });
+  transport.onmessage!({
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId: 5, reason: 'user aborted' }
+  });
+  transport.onclose!();
+  await flush();
+  const cancelled = lines.find((l) => l.rpc === 'cancelled');
+  assert.equal(cancelled?.tool, 'sync_application');
+  assert.equal(cancelled?.reason, 'user aborted');
+  assert.equal(
+    lines.some((l) => String(l.msg).includes('unanswered')),
+    false
+  );
+});
