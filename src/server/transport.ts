@@ -75,10 +75,18 @@ const listen = (
     logger.error(`${label} could not bind ${bindAddress}:${port}: ${err.code ?? err.message}`);
     process.exit(1);
   });
+  // The bind completes asynchronously, even for an IP literal. Until it does,
+  // server.listening is false and close() cannot cancel it, so a shutdown that
+  // did not wait would take the server for stopped and leave the port to open.
+  const bound = new Promise<void>((resolve) => {
+    server.once('listening', resolve);
+    server.once('error', () => resolve());
+  });
   return Object.assign(server, {
     shutdown: async (graceMs?: number) => {
       logger.info(`${label} shutting down`);
       drainGate.close();
+      await bound;
       await closeListener(server, openSessions(), graceMs);
     }
   });
