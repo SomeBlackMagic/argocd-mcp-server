@@ -6,12 +6,18 @@ on:
       - main
   release:
     types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   GHCR_REGISTRY: ghcr.io
-  QUAY_REGISTRY: quay.io
-  IMAGE_NAME: ${{ github.repository }}
-  QUAY_IMAGE_NAME: argoprojlabs/mcp-for-argocd
+  # Quay.io is optional: set the repository variable QUAY_IMAGE_NAME
+  # (e.g. "my-org/my-image") and the secrets QUAY_USERNAME / QUAY_TOKEN to enable it.
+  QUAY_REGISTRY: ${{ vars.QUAY_REGISTRY || 'quay.io' }}
+  QUAY_IMAGE_NAME: ${{ vars.QUAY_IMAGE_NAME }}
 
 jobs:
   build-and-push-image:
@@ -27,16 +33,37 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Docker
-        uses: docker/setup-docker-action@v4
-        with:
-          daemon-config: |
-            {
-              "debug": true,
-              "features": {
-                "containerd-snapshotter": true
-              }
-            }
+      - name: Resolve image names
+        id: images
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
+        run: |
+          # GHCR requires lowercase image names; derive it from the current repository.
+          ghcr_image="${GHCR_REGISTRY}/${GITHUB_REPOSITORY,,}"
+          echo "ghcr=${ghcr_image}" >> "$GITHUB_OUTPUT"
+
+          if [[ -n "${QUAY_IMAGE_NAME}" && -n "${QUAY_USERNAME}" && -n "${QUAY_TOKEN}" ]]; then
+            echo "quay_enabled=true" >> "$GITHUB_OUTPUT"
+            quay_image="${QUAY_REGISTRY}/${QUAY_IMAGE_NAME,,}"
+          else
+            echo "quay_enabled=false" >> "$GITHUB_OUTPUT"
+            quay_image=""
+            echo "::notice::Quay.io push disabled (QUAY_IMAGE_NAME variable or QUAY_USERNAME/QUAY_TOKEN secrets not set)"
+          fi
+
+          {
+            echo "list<<EOF"
+            echo "${ghcr_image}"
+            [[ -n "${quay_image}" ]] && echo "${quay_image}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
@@ -46,6 +73,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Log in to Quay.io
+        if: steps.images.outputs.quay_enabled == 'true'
         uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
         with:
           registry: ${{ env.QUAY_REGISTRY }}
@@ -56,16 +84,13 @@ jobs:
         id: meta
         uses: docker/metadata-action@9ec57ed1fcdbf14dcef7dfbe97b2010124a938b7
         with:
-          images: |
-            ${{ env.GHCR_REGISTRY }}/${{ env.IMAGE_NAME }}
-            ${{ env.QUAY_REGISTRY }}/${{ env.QUAY_IMAGE_NAME }}
+          images: ${{ steps.images.outputs.list }}
           tags: |
-            type=raw,value=latest,enable=${{ github.event_name == 'push' }}
-            type=ref,event=tag
-            type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha,format=short
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
 
       - name: Build and push Docker image
         id: push
@@ -76,3 +101,5 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
