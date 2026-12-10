@@ -355,6 +355,26 @@ This matters for tools with large responses such as `list_applications`, which c
 
 `--json-response` requires `--stateless`, and the server refuses to start without it. In session mode the SDK keeps every finished response in memory until the session ends, and closing a session while a tool call is running leaves that call's request unanswered.
 
+### Logging
+
+Logs go to stderr (stdout carries the stdio transport's JSON-RPC stream), one JSON object per line by default.
+
+| Env var | Default | What it does |
+|---|---|---|
+| `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`. |
+| `LOG_FORMAT` | `json` | `json` for log collectors, `pretty` for human-readable output when debugging locally. |
+| `MCP_LOG_PAYLOADS` | `true` | Set to `false` to leave tool arguments and responses out of the log and keep only method, tool, id, timing and status. |
+| `MCP_LOG_MAX_PAYLOAD_LENGTH` | `4096` | Characters of a serialized argument or response kept in a log line. Longer ones are logged as `{ truncated, length, preview }`. `0` means no limit. |
+
+What is logged, on every transport:
+
+- **Every MCP request** (`info`): JSON-RPC method and id, session id, and for `tools/call` the tool name and its arguments.
+- **Every MCP response** (`info`): duration, and for a tool the text returned to the model with its length. A tool that returned an error, or a JSON-RPC error, is logged at `warn`.
+- **Every HTTP request** on the `http` and `sse` transports, once answered (`info`, `warn` for 4xx, `error` for 5xx): method, path, status, duration, client address, user agent and session id. `/healthz` is logged at `debug`.
+- **Every refused request** (`warn`) with the reason: missing or wrong inbound bearer token, an Origin or Host outside the allow list, missing ArgoCD credentials, an unknown or expired session.
+
+Never logged: the `Authorization` and `x-argocd-api-token` headers, the inbound token, ArgoCD tokens. Argument keys that look like secrets (`token`, `password`, `secret`, `apiKey`, ...) are logged as `[REDACTED]`. A tool response is logged as returned by ArgoCD, which masks Secret data itself; set `MCP_LOG_PAYLOADS=false` if responses may still hold data that must not reach the logs.
+
 ## For Development
 
 1. Clone the repository:
