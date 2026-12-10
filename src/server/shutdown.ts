@@ -96,7 +96,12 @@ export const trackSession = (transport: Transport): TrackedSession => {
 // Turns away requests that arrive once shutdown has begun. server.close() only
 // stops new connections: a client on a keep-alive connection could otherwise keep
 // starting tool calls, and the sessions would never drain.
-export const createDrainGate = () => {
+export type DrainGate = {
+  middleware: express.RequestHandler;
+  close: () => void;
+};
+
+export const createDrainGate = (): DrainGate => {
   let draining = false;
   const middleware: express.RequestHandler = (_req, res, next) => {
     if (!draining) return next();
