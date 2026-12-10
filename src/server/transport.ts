@@ -14,7 +14,7 @@ import {
   resolveListenerSecurity,
   type ListenerSecurityOptions
 } from './security.js';
-import { closeListener, type Closable } from './shutdown.js';
+import { closeListener, createDrainGate, trackSession, type TrackedSession } from './shutdown.js';
 
 // Load the base-URL -> token registry once at startup from the JSON file at
 // ARGOCD_TOKEN_REGISTRY_PATH. Shared across all connections; read-only after
@@ -36,9 +36,10 @@ export const connectStdioTransport = () => {
   };
 };
 
-// A started network transport. shutdown() stops accepting connections, closes
-// every open MCP session and resolves once the listener has fully stopped.
-export type RunningTransport = HttpServer & { shutdown: () => Promise<void> };
+// A started network transport. shutdown() stops accepting connections, lets
+// in-flight requests finish within graceMs, closes every open MCP session and
+// resolves once the listener has fully stopped.
+export type RunningTransport = HttpServer & { shutdown: (graceMs?: number) => Promise<void> };
 
 export type TransportOptions = ListenerSecurityOptions;
 
@@ -56,12 +57,14 @@ const registerHealthz = (app: express.Express) => {
 // server.address() still null.
 //
 // openSessions is read at shutdown time, so it sees the sessions open by then.
+// drainGate must already be mounted in front of the MCP routes.
 const listen = (
   app: express.Express,
   bindAddress: string,
   port: number,
   label: string,
-  openSessions: () => Closable[]
+  drainGate: ReturnType<typeof createDrainGate>,
+  openSessions: () => TrackedSession[]
 ): RunningTransport => {
   const server = app.listen(port, bindAddress);
   server.on('listening', () => {
@@ -73,9 +76,10 @@ const listen = (
     process.exit(1);
   });
   return Object.assign(server, {
-    shutdown: async () => {
+    shutdown: async (graceMs?: number) => {
       logger.info(`${label} shutting down`);
-      await closeListener(server, openSessions());
+      drainGate.close();
+      await closeListener(server, openSessions(), graceMs);
     }
   });
 };
@@ -122,7 +126,10 @@ export const connectSSETransport = (options: TransportOptions): RunningTransport
   const app = express();
   registerHealthz(app);
   applyListenerSecurity(app, security);
+  const drainGate = createDrainGate();
+  app.use(drainGate.middleware);
   const transports: { [sessionId: string]: SSEServerTransport } = {};
+  const sessions: { [sessionId: string]: TrackedSession } = {};
 
   app.get('/sse', async (req, res) => {
     // Same credential requirement as the http transport. Without it the handler
@@ -136,8 +143,10 @@ export const connectSSETransport = (options: TransportOptions): RunningTransport
     transports[transport.sessionId] = transport;
     res.on('close', () => {
       delete transports[transport.sessionId];
+      delete sessions[transport.sessionId];
     });
     await server.connect(transport);
+    sessions[transport.sessionId] = trackSession(transport);
   });
 
   app.post('/messages', async (req, res) => {
@@ -150,7 +159,9 @@ export const connectSSETransport = (options: TransportOptions): RunningTransport
     }
   });
 
-  return listen(app, security.bindAddress, port, 'SSE transport', () => Object.values(transports));
+  return listen(app, security.bindAddress, port, 'SSE transport', drainGate, () =>
+    Object.values(sessions)
+  );
 };
 
 export const connectHttpTransport = (
@@ -167,11 +178,14 @@ export const connectHttpTransport = (
   const app = express();
   registerHealthz(app);
   applyListenerSecurity(app, security);
+  const drainGate = createDrainGate();
+  app.use(drainGate.middleware);
   // After the security middleware, so malformed JSON returns 401/403 rather than
   // the body parser's 400, which would tell a caller it passed the credential check.
   app.use(express.json());
 
   const httpTransports: { [sessionId: string]: StreamableHTTPServerTransport } = {};
+  const httpSessions: { [sessionId: string]: TrackedSession } = {};
 
   app.post('/mcp', async (req, res) => {
     const sessionIdFromHeader = req.headers['mcp-session-id'] as string | undefined;
@@ -183,6 +197,8 @@ export const connectHttpTransport = (
       const credentials = resolveCredentials(req, res);
       if (!credentials) return;
 
+      // Set once the server is connected, which is before any session can initialize.
+      let session: TrackedSession | undefined;
       transport = new StreamableHTTPServerTransport(
         stateless
           ? { sessionIdGenerator: undefined, enableJsonResponse: jsonResponse }
@@ -190,18 +206,25 @@ export const connectHttpTransport = (
               sessionIdGenerator: () => randomUUID(),
               onsessioninitialized: (newSessionId) => {
                 httpTransports[newSessionId] = transport;
+                if (session) httpSessions[newSessionId] = session;
               }
             }
       );
 
       if (!stateless) {
         transport.onclose = () => {
-          if (transport.sessionId) delete httpTransports[transport.sessionId];
+          if (transport.sessionId) {
+            delete httpTransports[transport.sessionId];
+            delete httpSessions[transport.sessionId];
+          }
         };
       }
 
       const server = createServer({ ...credentials, tokenRegistry });
       await server.connect(transport);
+      // Stateless mode keeps no sessions: its in-flight requests are open HTTP
+      // responses, which closeListener waits for on its own.
+      if (!stateless) session = trackSession(transport);
     } else {
       const errorMsg = sessionIdFromHeader
         ? `Invalid or expired session ID: ${sessionIdFromHeader}`
@@ -238,8 +261,7 @@ export const connectHttpTransport = (
     security.bindAddress,
     port,
     `Http Stream transport${stateless ? ' (stateless mode)' : ''}${jsonResponse ? ' (json response mode)' : ''}`,
-    // Stateless mode keeps no sessions: its in-flight requests are left to finish
-    // within the grace period.
-    () => Object.values(httpTransports)
+    drainGate,
+    () => Object.values(httpSessions)
   );
 };
