@@ -2,6 +2,8 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import express from 'express';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { logger } from '../logging/logging.js';
+import { instrumentTransport } from '../logging/mcpLogging.js';
+import { httpAccessLog, requestContext } from '../logging/httpLogging.js';
 import { createServer } from './server.js';
 import { randomUUID } from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
@@ -29,7 +31,11 @@ export const connectStdioTransport = () => {
   });
 
   logger.info('Connecting to stdio transport');
-  server.connect(new StdioServerTransport());
+  const transport = new StdioServerTransport();
+  server
+    .connect(transport)
+    .then(() => instrumentTransport(transport, { transport: 'stdio' }))
+    .catch((err) => logger.error({ err }, 'Failed to connect stdio transport'));
   return {
     // Closing the server closes its transport, which stops reading stdin.
     shutdown: () => server.close()
@@ -117,6 +123,10 @@ const resolveCredentials = (
   const argocdApiToken =
     (req.headers['x-argocd-api-token'] as string) || process.env.ARGOCD_API_TOKEN || '';
   if (!argocdApiToken && tokenRegistry.getSize() === 0) {
+    logger.warn(
+      requestContext(req),
+      'Rejected connection: no ArgoCD API token (x-argocd-api-token header or ARGOCD_API_TOKEN) and no token registry'
+    );
     res
       .status(400)
       .send(
@@ -132,6 +142,7 @@ export const connectSSETransport = (options: TransportOptions): RunningTransport
   const security = resolveListenerSecurity(options);
   const { port } = options;
   const app = express();
+  app.use(httpAccessLog());
   registerHealthz(app);
   applyListenerSecurity(app, security);
   const drainGate = createDrainGate();
@@ -154,6 +165,7 @@ export const connectSSETransport = (options: TransportOptions): RunningTransport
       delete sessions[transport.sessionId];
     });
     await server.connect(transport);
+    instrumentTransport(transport, { transport: 'sse', sessionId: transport.sessionId });
     sessions[transport.sessionId] = trackSession(transport);
   });
 
@@ -163,6 +175,7 @@ export const connectSSETransport = (options: TransportOptions): RunningTransport
     if (transport) {
       await transport.handlePostMessage(req, res);
     } else {
+      logger.warn(requestContext(req), `Unknown SSE session: ${sessionId}`);
       res.status(400).send(`No transport found for sessionId: ${sessionId}`);
     }
   });
@@ -184,6 +197,7 @@ export const connectHttpTransport = (
     throw new Error('--json-response requires --stateless.');
   }
   const app = express();
+  app.use(httpAccessLog());
   registerHealthz(app);
   applyListenerSecurity(app, security);
   const drainGate = createDrainGate();
@@ -230,6 +244,7 @@ export const connectHttpTransport = (
 
       const server = createServer({ ...credentials, tokenRegistry });
       await server.connect(transport);
+      instrumentTransport(transport, { transport: stateless ? 'http-stateless' : 'http' });
       // Stateless mode keeps no sessions: its in-flight requests are open HTTP
       // responses, which closeListener waits for on its own.
       if (!stateless) session = trackSession(transport);
@@ -237,6 +252,7 @@ export const connectHttpTransport = (
       const errorMsg = sessionIdFromHeader
         ? `Invalid or expired session ID: ${sessionIdFromHeader}`
         : 'Bad Request: Not an initialization request and no valid session ID provided.';
+      logger.warn({ ...requestContext(req), rpcMethod: req.body?.method }, errorMsg);
       res.status(400).json({
         jsonrpc: '2.0',
         error: { code: -32000, message: errorMsg },
@@ -255,6 +271,7 @@ export const connectHttpTransport = (
     }
     const sessionId = req.headers['mcp-session-id'] as string | undefined;
     if (!sessionId || !httpTransports[sessionId]) {
+      logger.warn(requestContext(req), 'Invalid or missing session ID');
       res.status(400).send('Invalid or missing session ID');
       return;
     }

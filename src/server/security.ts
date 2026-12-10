@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import net from 'node:net';
 import { hostHeaderValidation } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
 import { logger } from '../logging/logging.js';
+import { requestContext } from '../logging/httpLogging.js';
 
 // Loopback names, in the bracketed form the Host header and the SDK's
 // hostHeaderValidation use for IPv6.
@@ -198,6 +199,10 @@ export const originValidation = (allowedOrigins: string[]): express.RequestHandl
     }
     const normalized = origin.toLowerCase() === 'null' ? null : canonicalOrigin(origin);
     if (!normalized || !allowedOrigins.includes(normalized)) {
+      logger.warn(
+        { ...requestContext(req), origin },
+        `Rejected request: Origin ${origin} is not allowed`
+      );
       jsonRpcError(
         res,
         403,
@@ -223,16 +228,41 @@ export const bearerAuth = (expectedToken: string): express.RequestHandler => {
     // follow it, so parse rather than match a literal 'Bearer '.
     const [scheme, ...rest] = (req.headers.authorization ?? '').trim().split(/\s+/);
     const presented = rest.length === 1 ? rest[0] : undefined;
-    if (
-      scheme?.toLowerCase() !== 'bearer' ||
-      !presented ||
-      !secretsMatch(presented, expectedToken)
-    ) {
+    // Why it failed, never what was presented.
+    const reason = !req.headers.authorization
+      ? 'missing Authorization header'
+      : scheme?.toLowerCase() !== 'bearer'
+        ? `unsupported Authorization scheme "${scheme}"`
+        : !presented
+          ? 'malformed bearer credential'
+          : !secretsMatch(presented, expectedToken)
+            ? 'bearer token does not match MCP_AUTH_TOKEN'
+            : undefined;
+    if (reason) {
+      logger.warn({ ...requestContext(req), reason }, `Rejected request: ${reason}`);
       res.setHeader('WWW-Authenticate', 'Bearer');
       jsonRpcError(res, 401, 'Missing or invalid inbound bearer token');
       return;
     }
     next();
+  };
+};
+
+// The SDK's Host check answers 403 itself; log the refusal it does not.
+const loggedHostHeaderValidation = (allowedHostnames: string[]): express.RequestHandler => {
+  const validate = hostHeaderValidation(allowedHostnames);
+  return (req, res, next) => {
+    let passed = false;
+    validate(req, res, (err?: unknown) => {
+      passed = true;
+      next(err);
+    });
+    if (!passed) {
+      logger.warn(
+        { ...requestContext(req), host: req.headers.host },
+        `Rejected request: Host header ${req.headers.host ?? '(missing)'} is not allowed`
+      );
+    }
   };
 };
 
@@ -313,7 +343,7 @@ export const applyListenerSecurity = (app: express.Express, security: ListenerSe
   // enumerate the allow lists without presenting a token.
   if (security.authToken) app.use(bearerAuth(security.authToken));
   if (security.validateHostHeader) {
-    app.use(hostHeaderValidation(security.allowedHostnames));
+    app.use(loggedHostHeaderValidation(security.allowedHostnames));
   } else {
     logger.warn(
       `Host header validation is disabled because the listener binds ${security.bindAddress} with no ` +
