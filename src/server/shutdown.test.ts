@@ -134,6 +134,20 @@ test('shutdown of a listener that is already stopped resolves', async () => {
   await server.shutdown();
 });
 
+test('shutdown called before the bind completes leaves no listener behind', async () => {
+  for (const connect of [connectHttpTransport, connectSSETransport]) {
+    const port = await freePort();
+    const server = connect({ port, authToken: INBOUND_TOKEN });
+    // The bind is still pending here; shutdown must not take that for stopped.
+    assert.equal(server.listening, false);
+    await server.shutdown();
+    // Give a bind that was wrongly left running time to complete.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(server.listening, false, `${connect.name} is still listening`);
+    assert.ok(await portIsFree(port), `${connect.name} left port ${port} open`);
+  }
+});
+
 const signalHarness = () => {
   const target = new EventEmitter();
   const codes: number[] = [];
