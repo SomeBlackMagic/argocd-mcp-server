@@ -356,6 +356,29 @@ This will disable the following tools:
 
 By default, all the tools will be available.
 
+### Approval Mode
+
+To confirm every write yourself, set the environment variable:
+```
+"MCP_REQUIRE_APPROVAL": "true"
+```
+
+Before it runs one of the tools listed under [Read Only Mode](#read-only-mode), the server then asks you through the MCP client (MCP elicitation), showing the ArgoCD instance and all arguments:
+
+```
+Allow sync_application on https://argocd.example.com?
+applicationName: "guestbook"
+prune: true
+revision: "v1.2.3"
+```
+
+- Each call is approved separately. `sync_application` with `dryRun: true` changes nothing and runs without approval.
+- Nothing is sent to ArgoCD if you decline, do not answer within 5 minutes, or the approval fails. The tool call returns an error. The client's own tool-call timeout also applies, so raise it if it is shorter than you need.
+- The MCP client must support elicitation. Otherwise the write tools return an error.
+- It does not work with `--stateless`: the server cannot ask the client there, so the write tools return an error. Read tools keep working.
+
+Approval is off by default. It relies on the client to show the request to a person: a client that accepts requests automatically bypasses it. To rule out writes, use `MCP_READ_ONLY` or an ArgoCD token without write permissions.
+
 ### Stateless Mode
 
 By default, the HTTP transport assigns a session ID to each client connection and keeps an in-memory map of active sessions. This works well for single-instance deployments but causes `400` errors when multiple replicas are running without sticky sessions, because a request routed to a different pod will not find the session that was created on the original pod.
@@ -380,6 +403,7 @@ The image has an `ENTRYPOINT`, so overriding the command replaces only the argum
 In stateless mode:
 - No `Mcp-Session-Id` is returned or required — any replica can handle any request
 - ArgoCD credentials must be supplied on every request via environment variables or `x-argocd-base-url` / `x-argocd-api-token` headers (the base URL may also be overridden per call via the `argocdBaseUrl` tool argument; the API token is always header/env only)
+- Write tools are refused when [`MCP_REQUIRE_APPROVAL`](#approval-mode) is set, because the server cannot ask for approval
 - `GET /mcp` and `DELETE /mcp` return `405 Method Not Allowed` (session-level SSE and termination are not supported)
 
 This mode is recommended for Kubernetes deployments with Horizontal Pod Autoscaling (HPA) where network-level sticky sessions are not available.
