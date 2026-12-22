@@ -109,7 +109,7 @@ The tool starts the sync and returns without waiting for it to finish. Use `get_
 - Node.js (v18 or higher recommended)
 - pnpm package manager (for development)
 - Argo CD instance with API access
-- Argo CD API token (see the [docs for instructions](https://argo-cd.readthedocs.io/en/stable/developer-guide/api-docs/#authorization)) 
+- Argo CD API token (see the [docs for instructions](https://argo-cd.readthedocs.io/en/stable/developer-guide/api-docs/#authorization)), or a login made with the [argocd CLI](#argocd-cli-context)
 
 ### Usage with Cursor
 1. Follow the [Cursor documentation for MCP support](https://docs.cursor.com/context/model-context-protocol), and create a `.cursor/mcp.json` file in your project:
@@ -195,7 +195,10 @@ This disables TLS certificate validation for Node.js when connecting to Argo CD 
 
 ### Providing ArgoCD Credentials
 
-The server connects to ArgoCD using a **base URL** and an **API token**.
+The server connects to ArgoCD using a **base URL** and an **API token**. Supply the defaults in one of two ways:
+
+- `ARGOCD_BASE_URL` and `ARGOCD_API_TOKEN`, described next. Best for a permanent deployment.
+- `ARGOCD_CONTEXT`, which takes both from a login you already made with the [argocd CLI](#argocd-cli-context). Best on a workstation.
 
 #### API token — header / env var only (mandatory)
 
@@ -219,6 +222,40 @@ In addition, **every tool accepts an optional `argocdBaseUrl` argument**:
 
 - If a session default base URL exists, `argocdBaseUrl` is **optional** and overrides the default for that single call.
 - If no session default base URL is configured (header and env var both absent), `argocdBaseUrl` is **required**; a call without it returns an error.
+
+#### argocd CLI context
+
+If you have logged in with `argocd login`, the server can use that login. Set `ARGOCD_CONTEXT` to the context name (the `NAME` column of `argocd context`):
+
+```json
+"env": {
+  "ARGOCD_CONTEXT": "prod"
+}
+```
+
+By default a context is named after its server; choose a name with `argocd login <server> --name prod`.
+
+| Variable | Purpose |
+|---|---|
+| `ARGOCD_CONTEXT` | Name of the context. It supplies **both** the base URL and the token. |
+| `ARGOCD_CONFIG_PATH` | Path to the CLI config file. Optional. |
+
+Without `ARGOCD_CONFIG_PATH` the file is looked up as the CLI does: `$ARGOCD_CONFIG_DIR/config`, then `~/.argocd/config` if that directory exists, then `$XDG_CONFIG_HOME/argocd/config`, then `~/.config/argocd/config`.
+
+- **One source only.** Combining `ARGOCD_CONTEXT` with a non-empty `ARGOCD_API_TOKEN` or `ARGOCD_BASE_URL` is a startup error. So is an unknown or unusable context.
+- **Token renewal.** The file is read again on every tool call that uses the context, so a new login takes effect without a restart. The server never renews the token or writes to the file: when the token has expired, tool calls return an error until you run `argocd relogin` for that context. If the context now points to a different server, restart the MCP server.
+- **Scope.** The context acts as the [default token](#two-kinds-of-token): it is only ever sent to its own server. On the network transports an `x-argocd-api-token` header takes precedence over it, and an `x-argocd-base-url` header naming another host does not receive it.
+- **TLS.** `insecure` and `certificate-authority-data` in the config are ignored with a warning, and the certificate is still verified. For a private CA, set `NODE_EXTRA_CA_CERTS` to its certificate file.
+- **Not supported:** contexts made with `--core`, `--port-forward`, `--grpc-web-root-path` or a client certificate.
+
+In a container, mount the config directory and run as the user who owns it, because the file is readable by its owner only:
+
+```bash
+docker run -i --rm --user "$(id -u)" \
+  -v "$HOME/.config/argocd:/argocd:ro" \
+  -e ARGOCD_CONTEXT=prod -e ARGOCD_CONFIG_PATH=/argocd/config \
+  argoprojlabs/mcp-for-argocd stdio
+```
 
 #### Token registry — per-base-URL tokens (multi-instance)
 
@@ -249,8 +286,8 @@ The server resolves calls using one of two distinct tokens. Keeping them straigh
 
 | | **Default token** | **Registry token** |
 |---|---|---|
-| **Source** | `x-argocd-api-token` header / `ARGOCD_API_TOKEN` env var (the session credential) | A `token` entry in the `ARGOCD_TOKEN_REGISTRY_PATH` JSON file, keyed by `baseUrl` |
-| **Scope** | The **default base URL only** (`x-argocd-base-url` / `ARGOCD_BASE_URL`) | The **specific base URL** its entry is keyed to |
+| **Source** | `x-argocd-api-token` header / `ARGOCD_API_TOKEN` env var / `ARGOCD_CONTEXT` (the session credential) | A `token` entry in the `ARGOCD_TOKEN_REGISTRY_PATH` JSON file, keyed by `baseUrl` |
+| **Scope** | The **default base URL only** (`x-argocd-base-url` / `ARGOCD_BASE_URL` / the context's server) | The **specific base URL** its entry is keyed to |
 | **Used for** | A call that targets the default base URL | A call that targets any base URL present in the registry (including the default, as a fallback) |
 | **Never used for** | Any base URL other than the default — it is **never** sent to a different host | Any base URL not registered |
 
@@ -474,19 +511,24 @@ By default neither target sets any credentials — the server starts with no def
 make run PORT=4000
 ```
 
-To configure credentials, export the relevant environment variable on the command line. There are three (all optional):
+To configure credentials, export the relevant environment variable on the command line. All are optional:
 
 | Variable | Purpose |
 |---|---|
 | `ARGOCD_BASE_URL` | Default ArgoCD instance URL used when a call doesn't override it. |
 | `ARGOCD_API_TOKEN` | Static API token for the default base URL. |
 | `ARGOCD_TOKEN_REGISTRY_PATH` | Path to a JSON [token registry](#token-registry--per-base-url-tokens-multi-instance) mapping base URLs to tokens (for targeting multiple instances). |
+| `ARGOCD_CONTEXT` | [argocd CLI context](#argocd-cli-context) to use instead of the first two. |
+| `ARGOCD_CONFIG_PATH` | Path to the argocd CLI config, when it is not in the CLI's default location. |
 
 These are all outbound credentials. For who may reach the listener, see [Network Exposure](#network-exposure).
 
 ```bash
 # Single instance with a static base URL + token:
 make run ARGOCD_BASE_URL=https://argo.example.com ARGOCD_API_TOKEN=<token>
+
+# Single instance from an argocd CLI login:
+make run ARGOCD_CONTEXT=prod
 
 # Multiple instances via a token registry:
 make run ARGOCD_TOKEN_REGISTRY_PATH=/path/to/tokens.json
