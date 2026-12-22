@@ -50,7 +50,7 @@ The server provides the following ArgoCD management tools:
 - `create_application`: Create a new application
 - `update_application`: Update an existing application
 - `delete_application`: Delete an application
-- `sync_application`: Trigger a sync operation on an application
+- `sync_application`: Trigger a sync operation on an application ([parameters](#sync-parameters))
 
 ### Resource Management
 - `get_application_resource_tree`: Get the resource tree for a specific application
@@ -60,6 +60,37 @@ The server provides the following ArgoCD management tools:
 - `get_resource_events`: Get events for resources managed by an application
 - `get_resource_actions`: Get available actions for resources
 - `run_resource_action`: Run an action on a resource
+
+### Sync Parameters
+
+`sync_application` accepts these parameters. Only `applicationName` is required.
+
+| Parameter | `argocd app sync` equivalent | Description |
+|---|---|---|
+| `applicationName` | `APPNAME` | Application to sync |
+| `applicationNamespace` | `--app-namespace` | Namespace of the Application resource, if not the default one |
+| `dryRun` | `--dry-run` | Preview the sync without applying changes |
+| `prune` | `--prune` | Delete resources that are no longer defined in the source |
+| `revision` | `--revision` | Revision to sync to (single-source applications) |
+| `revisions`, `sourcePositions` | `--revisions`, `--source-positions` | Revisions for a multi-source application and the sources they apply to. Positions start at 1, and both lists must have the same length |
+| `resources` | `--resource` | Sync only the listed resources: `kind`, `name`, and optionally `group` and `namespace`. Sync hooks are skipped for such partial syncs. An empty list is rejected |
+| `strategy` | `--strategy` | `apply` or `hook` |
+| `force` | `--force` | Delete and recreate resources that cannot be patched. Can cause downtime |
+| `retryStrategy` | `--retry-limit`, `--retry-backoff-*` | `limit`, and optionally `backoff` with `duration`, `factor` and `maxDuration` |
+| `syncOptions` | `--server-side`, `--replace`, `--apply-out-of-sync-only` | List of `Name=value` options, such as `ServerSideApply=true`, `Replace=true` or `ApplyOutOfSyncOnly=true`. Replaces the options in the application's sync policy for this sync |
+
+For example, to sync a single Deployment and retry on failure:
+
+```json
+{
+  "applicationName": "guestbook",
+  "resources": [{ "group": "apps", "kind": "Deployment", "name": "web", "namespace": "prod" }],
+  "syncOptions": ["ServerSideApply=true"],
+  "retryStrategy": { "limit": 3, "backoff": { "duration": "5s", "factor": 2, "maxDuration": "3m" } }
+}
+```
+
+The tool starts the sync and returns without waiting for it to finish. Use `get_application` to follow its status. Syncing from local manifests (`--local`) is not supported.
 
 ## Installation
 
