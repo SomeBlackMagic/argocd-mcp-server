@@ -235,7 +235,7 @@ export class Server extends McpServer {
     );
     this.addJsonOutputTool(
       'get_resources',
-      'get_resources return manifests for resources specified by resourceRefs. If resourceRefs is empty or not provided, fetches all resources managed by the application.',
+      'get_resources return manifests for resources specified by resourceRefs. If resourceRefs is empty or not provided, fetches all resources managed by the application. A resource that cannot be read is returned as an object with resourceRef and error.',
       {
         applicationName: z.string(),
         applicationNamespace: ApplicationNamespaceSchema,
@@ -244,7 +244,10 @@ export class Server extends McpServer {
       async ({ applicationName, applicationNamespace, resourceRefs }, client) => {
         let refs = resourceRefs || [];
         if (refs.length === 0) {
-          const tree = await client.getApplicationResourceTree(applicationName);
+          const tree = await client.getApplicationResourceTree(
+            applicationName,
+            applicationNamespace
+          );
           refs =
             tree.nodes?.map((node) => ({
               uid: node.uid!,
@@ -255,8 +258,22 @@ export class Server extends McpServer {
               namespace: node.namespace!
             })) || [];
         }
-        return Promise.all(
+        const results = await Promise.allSettled(
           refs.map((ref) => client.getResource(applicationName, applicationNamespace, ref))
+        );
+        // One unreadable resource must not hide the others, so its error takes
+        // its place in the list. If nothing could be read, the call fails.
+        const failed = results.filter((result) => result.status === 'rejected');
+        if (failed.length > 0 && failed.length === results.length) {
+          throw failed[0].reason;
+        }
+        return results.map((result, i) =>
+          result.status === 'fulfilled'
+            ? result.value
+            : {
+                resourceRef: refs[i],
+                error: result.reason instanceof Error ? result.reason.message : `${result.reason}`
+              }
         );
       }
     );
