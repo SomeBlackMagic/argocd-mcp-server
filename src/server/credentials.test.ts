@@ -102,7 +102,7 @@ test('an expired token does not stop startup, but reading it asks for a relogin'
   const token = jwt({ exp: nowSeconds() - 60 });
   const { path, readToken } = contextMode(t, token);
   assert.throws(readToken, (error: Error) => {
-    assert.match(error.message, /"prod".*expired.*argocd relogin/s);
+    assert.match(error.message, /"prod".*expired.*argocd relogin/);
     assert.ok(!error.message.includes(token));
     return true;
   });
@@ -122,7 +122,7 @@ test('the token is withheld when the context now points to another server', (t) 
   // server must not be sent there.
   const { path, readToken } = contextMode(t);
   writeFileSync(path, cliConfig({ server: 'other.example.com', token: 'other-token' }));
-  assert.throws(readToken, /server.*changed.*[Rr]estart/s);
+  assert.throws(readToken, /server.*changed.*[Rr]estart/);
 });
 
 test('a config that disappears fails the read and recovers when it is back', (t) => {
