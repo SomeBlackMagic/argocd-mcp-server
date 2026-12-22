@@ -175,3 +175,53 @@ test('with no default token, an overridden URL still resolves only from the regi
   assert.equal(result.isError, true);
   assert.match(textOf(result), /Missing required ArgoCD API token/);
 });
+
+// --- Token source evaluated per call ---------------------------------------
+
+const resolvedToken = (server: ReturnType<typeof createServer>, argocdBaseUrl?: string): string =>
+  (
+    server as unknown as {
+      resolveClient: (a: { argocdBaseUrl?: string }) => { client: { apiToken: string } };
+    }
+  ).resolveClient({ argocdBaseUrl }).client.apiToken;
+
+test('a token function is evaluated for every call', () => {
+  let token = 'first';
+  const server = createServer({
+    argocdBaseUrl: DEFAULT_BASE_URL,
+    argocdApiToken: () => token,
+    tokenRegistry: new TokenRegistry()
+  });
+  assert.equal(resolvedToken(server), 'first');
+  token = 'second';
+  assert.equal(resolvedToken(server), 'second');
+});
+
+test('a failing token function becomes a tool error', async () => {
+  const server = createServer({
+    argocdBaseUrl: DEFAULT_BASE_URL,
+    argocdApiToken: () => {
+      throw new Error('token expired, run argocd relogin');
+    },
+    tokenRegistry: new TokenRegistry()
+  });
+  const result = await callTool(server, 'list_applications', {});
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /argocd relogin/);
+});
+
+test('a token function is never consulted for another base URL', async () => {
+  let reads = 0;
+  const server = createServer({
+    argocdBaseUrl: DEFAULT_BASE_URL,
+    argocdApiToken: () => {
+      reads++;
+      return DEFAULT_TOKEN;
+    },
+    tokenRegistry: new TokenRegistry([{ baseUrl: OTHER_BASE_URL, token: 'other-token' }])
+  });
+  const evil = await callTool(server, 'list_applications', { argocdBaseUrl: EVIL_BASE_URL });
+  assert.match(textOf(evil), /Missing required ArgoCD API token/);
+  assert.equal(resolvedToken(server, OTHER_BASE_URL), 'other-token');
+  assert.equal(reads, 0);
+});

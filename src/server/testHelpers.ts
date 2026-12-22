@@ -1,5 +1,9 @@
 import { createServer as createHttpServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
@@ -87,3 +91,32 @@ export const callToolWithStub = (
     const result = await callToolOver(clientTransport, name, args, elicit);
     return { ...result, requests, argocdBaseUrl };
   });
+
+// An argocd CLI config holding a single context, "prod".
+export const cliConfig = ({
+  server = 'argocd.example.com',
+  token = 'context-token',
+  plainText = false
+} = {}): string => `contexts:
+- name: prod
+  server: ${server}
+  user: prod
+current-context: prod
+prompts-enabled: false
+servers:
+- grpc-web-root-path: ""
+  plain-text: ${plainText}
+  server: ${server}
+users:
+- auth-token: ${token}
+  name: prod
+`;
+
+// Write an argocd CLI config that is removed when the test ends.
+export const tempCliConfig = (t: TestContext, contents: string): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-config-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'config');
+  writeFileSync(path, contents, { mode: 0o600 });
+  return path;
+};
