@@ -11,8 +11,8 @@ help: ## Show this help
 # Local run configuration. Override on the command line, e.g.
 #   make run PORT=4000
 # By default the server starts with no credentials configured; supply tokens via
-# environment variables (ARGOCD_API_TOKEN / ARGOCD_BASE_URL) or a registry
-# (ARGOCD_TOKEN_REGISTRY_PATH). See "Running locally" in the README.
+# environment variables (ARGOCD_API_TOKEN / ARGOCD_BASE_URL), an argocd CLI
+# context (ARGOCD_CONTEXT) or a registry (ARGOCD_TOKEN_REGISTRY_PATH). See "Running locally" in the README.
 PORT ?= 3000
 
 # Sentinel target: re-run install only when the lockfile or manifest changes.
@@ -37,7 +37,8 @@ build: node_modules ## Build the npm package
 
 # Both targets run the server with whatever credentials are already in the
 # environment. To configure them, export the relevant env var on the command
-# line, e.g. `make run ARGOCD_BASE_URL=... ARGOCD_API_TOKEN=...` or
+# line, e.g. `make run ARGOCD_BASE_URL=... ARGOCD_API_TOKEN=...`,
+# `make run ARGOCD_CONTEXT=prod` or
 # `make run ARGOCD_TOKEN_REGISTRY_PATH=/path/to/tokens.json`.
 .PHONY: run
 run: build ## Build and run the server over HTTP
