@@ -11,6 +11,7 @@ import {
   SyncResourceSchema,
   SyncRetryStrategySchema
 } from '../shared/models/schema.js';
+import { requestApproval } from './approval.js';
 import { TokenRegistry, tokenRegistryFromEnv } from './tokenRegistry.js';
 
 type ServerInfo = {
@@ -42,7 +43,15 @@ type ArgoCDArgs = {
   argocdBaseUrl?: string;
 };
 
+type ToolAnnotations = { readOnlyHint?: boolean; destructiveHint?: boolean };
+
+const envFlag = (name: string): boolean =>
+  String(process.env[name] ?? '')
+    .trim()
+    .toLowerCase() === 'true';
+
 export class Server extends McpServer {
+  private requireApproval: boolean;
   private defaultBaseUrl: string;
   private defaultApiToken: string;
   private tokenRegistry: TokenRegistry;
@@ -62,10 +71,8 @@ export class Server extends McpServer {
     this.tokenRegistry = serverInfo.tokenRegistry ?? tokenRegistryFromEnv();
     this.argocdClient = new ArgoCDClient(serverInfo.argocdBaseUrl, serverInfo.argocdApiToken);
 
-    const isReadOnly =
-      String(process.env.MCP_READ_ONLY ?? '')
-        .trim()
-        .toLowerCase() === 'true';
+    this.requireApproval = envFlag('MCP_REQUIRE_APPROVAL');
+    const isReadOnly = envFlag('MCP_READ_ONLY');
 
     // Always register read/query tools
     this.addJsonOutputTool(
@@ -411,7 +418,9 @@ export class Server extends McpServer {
             appNamespace: applicationNamespace,
             ...options
           }),
-        { readOnlyHint: false, destructiveHint: true }
+        { readOnlyHint: false, destructiveHint: true },
+        // A dry run changes nothing in the cluster.
+        ({ dryRun }) => dryRun !== true
       );
       this.addJsonOutputTool(
         'run_resource_action',
@@ -505,10 +514,13 @@ export class Server extends McpServer {
       client: ArgoCDClient,
       extra: Parameters<ToolCallback<Args>>[1]
     ) => T,
-    annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } = {
+    annotations: ToolAnnotations = {
       readOnlyHint: true,
       destructiveHint: false
-    }
+    },
+    // Whether a call needs the user's approval when MCP_REQUIRE_APPROVAL is set.
+    needsApproval: (cbArgs: Parameters<ToolCallback<Args>>[0]) => boolean = () =>
+      !annotations.readOnlyHint
   ) {
     const mergedSchema = { ...paramsSchema, ...argoCDArgsSchema } as ZodRawShape;
     this.tool(name, description, mergedSchema, annotations, async (...args) => {
@@ -520,6 +532,13 @@ export class Server extends McpServer {
         // Strip credential args before handing the rest to the tool callback.
         const { argocdBaseUrl, ...toolArgs } = allArgs;
         const client = this.resolveClient({ argocdBaseUrl });
+        if (this.requireApproval && needsApproval(toolArgs as Parameters<ToolCallback<Args>>[0])) {
+          await requestApproval(
+            this.server,
+            { tool: name, baseUrl: argocdBaseUrl || this.defaultBaseUrl, args: toolArgs },
+            extra
+          );
+        }
         const result = await cb.call(
           this,
           toolArgs as Parameters<ToolCallback<Args>>[0],
