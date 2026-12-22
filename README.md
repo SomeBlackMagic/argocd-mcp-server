@@ -61,6 +61,16 @@ The server provides the following ArgoCD management tools:
 - `get_resource_actions`: Get available actions for resources
 - `run_resource_action`: Run an action on a resource
 
+### Errors
+
+When ArgoCD rejects a request, the tool call fails (`isError: true`) with the HTTP status, the request, and ArgoCD's message:
+
+```
+ArgoCD API error: 403 Forbidden on POST /api/v1/applications/guestbook/sync: cannot sync: blocked by sync window
+```
+
+`get_resources` reads several resources at once. If only some of them fail, it returns the rest and puts an object with `resourceRef` and `error` in place of each failed one.
+
 ### Sync Parameters
 
 `sync_application` accepts these parameters. Only `applicationName` is required.
