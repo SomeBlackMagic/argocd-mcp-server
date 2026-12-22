@@ -12,6 +12,7 @@ import {
   V1alpha1AppProject
 } from '../types/argocd-types.js';
 import { HttpClient } from './http.js';
+import { ApplicationSyncRequest, buildSyncRequest, SyncApplicationOptions } from './sync.js';
 
 export class ArgoCDClient {
   private baseUrl: string;
@@ -139,38 +140,11 @@ export class ArgoCDClient {
     return body;
   }
 
-  public async syncApplication(
-    applicationName: string,
-    options?: {
-      appNamespace?: string;
-      dryRun?: boolean;
-      prune?: boolean;
-      revision?: string;
-      syncOptions?: string[];
-    }
-  ) {
-    const syncRequest: Record<string, string | boolean | string[]> = {};
-
-    if (options?.appNamespace) {
-      syncRequest.appNamespace = options.appNamespace;
-    }
-    if (options?.dryRun !== undefined) {
-      syncRequest.dryRun = options.dryRun;
-    }
-    if (options?.prune !== undefined) {
-      syncRequest.prune = options.prune;
-    }
-    if (options?.revision) {
-      syncRequest.revision = options.revision;
-    }
-    if (options?.syncOptions) {
-      syncRequest.syncOptions = options.syncOptions;
-    }
-
-    const { body } = await this.client.post<V1alpha1Application, V1alpha1Application>(
+  public async syncApplication(applicationName: string, options: SyncApplicationOptions = {}) {
+    const { body } = await this.client.post<ApplicationSyncRequest, V1alpha1Application>(
       `/api/v1/applications/${applicationName}/sync`,
       null,
-      Object.keys(syncRequest).length > 0 ? syncRequest : undefined
+      buildSyncRequest(options)
     );
     return body;
   }

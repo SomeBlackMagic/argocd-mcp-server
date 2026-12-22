@@ -19,6 +19,32 @@ export const ResourceRefSchema = z.object({
   group: z.string()
 });
 
+export const SyncResourceSchema = z.object({
+  group: z
+    .string()
+    .optional()
+    .describe('API group, e.g. "apps". Omit for core resources such as ConfigMap or Service.'),
+  kind: z.string().min(1),
+  name: z.string().min(1),
+  namespace: z.string().optional().describe('Omit to match the resource in any namespace.')
+});
+
+export const SyncRetryStrategySchema = z.object({
+  limit: z.number().int().min(0).describe('Maximum number of retries. 0 disables retries.'),
+  backoff: z
+    .object({
+      duration: z.string().optional().describe('Delay before the first retry, e.g. "5s" or "2m".'),
+      factor: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe('Multiplier applied to the delay after each failed retry.'),
+      maxDuration: z.string().optional().describe('Upper bound for the delay, e.g. "3m".')
+    })
+    .optional()
+});
+
 export const ApplicationSchema = z.object({
   metadata: z.object({
     name: z.string(),

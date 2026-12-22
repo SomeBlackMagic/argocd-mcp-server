@@ -7,7 +7,9 @@ import { V1alpha1Application, V1alpha1ResourceResult } from '../types/argocd-typ
 import {
   ApplicationNamespaceSchema,
   ApplicationSchema,
-  ResourceRefSchema
+  ResourceRefSchema,
+  SyncResourceSchema,
+  SyncRetryStrategySchema
 } from '../shared/models/schema.js';
 import { TokenRegistry, tokenRegistryFromEnv } from './tokenRegistry.js';
 
@@ -324,7 +326,7 @@ export class Server extends McpServer {
       );
       this.addJsonOutputTool(
         'sync_application',
-        'sync_application syncs application. Specify applicationNamespace if the application is in a non-default namespace to avoid permission errors.',
+        'sync_application starts a sync of an application and returns without waiting for it to finish; use get_application to follow its status. Specify applicationNamespace if the application is in a non-default namespace to avoid permission errors.',
         {
           applicationName: z.string(),
           applicationNamespace: ApplicationNamespaceSchema.optional().describe(
@@ -341,30 +343,57 @@ export class Server extends McpServer {
           revision: z
             .string()
             .optional()
-            .describe('Sync to a specific revision instead of the latest'),
+            .describe(
+              'Sync to a specific revision instead of the latest. Ignored for multi-source applications: use revisions and sourcePositions there.'
+            ),
+          revisions: z
+            .array(z.string().min(1))
+            .min(1)
+            .optional()
+            .describe(
+              'Multi-source applications only: revisions to sync to, matched by index with sourcePositions. Must have the same length as sourcePositions.'
+            ),
+          sourcePositions: z
+            .array(z.number().int().positive())
+            .min(1)
+            .optional()
+            .describe(
+              'Multi-source applications only: positions (starting at 1) of the sources that revisions apply to. Sources not listed use their configured revision.'
+            ),
+          resources: z
+            .array(SyncResourceSchema)
+            .min(1)
+            .optional()
+            .describe(
+              'Sync only these resources instead of the whole application. Sync hooks are skipped in this case. Omit to sync everything.'
+            ),
+          strategy: z
+            .enum(['apply', 'hook'])
+            .optional()
+            .describe(
+              'Sync strategy: "hook" runs sync hooks, "apply" only applies manifests and skips hooks. ArgoCD uses hook when omitted.'
+            ),
+          force: z
+            .boolean()
+            .optional()
+            .describe(
+              'Force apply: resources that cannot be patched are deleted and recreated, which can cause downtime. Applies to the chosen strategy (hook when omitted).'
+            ),
+          retryStrategy: SyncRetryStrategySchema.optional().describe(
+            "Retry settings for a failed sync. Overrides the application's own retry policy."
+          ),
           syncOptions: z
             .array(z.string())
             .optional()
             .describe(
-              'Additional sync options (e.g., ["CreateNamespace=true", "PrunePropagationPolicy=foreground"])'
+              'Sync options (e.g., ["CreateNamespace=true", "PrunePropagationPolicy=foreground"]). These replace the syncOptions in the application\'s sync policy for this sync, so include those you want to keep.'
             )
         },
-        async (
-          { applicationName, applicationNamespace, dryRun, prune, revision, syncOptions },
-          client
-        ) => {
-          const options: Record<string, string | boolean | string[]> = {};
-          if (applicationNamespace) options.appNamespace = applicationNamespace;
-          if (dryRun !== undefined) options.dryRun = dryRun;
-          if (prune !== undefined) options.prune = prune;
-          if (revision) options.revision = revision;
-          if (syncOptions) options.syncOptions = syncOptions;
-
-          return await client.syncApplication(
-            applicationName,
-            Object.keys(options).length > 0 ? options : undefined
-          );
-        },
+        async ({ applicationName, applicationNamespace, ...options }, client) =>
+          await client.syncApplication(applicationName, {
+            appNamespace: applicationNamespace,
+            ...options
+          }),
         { readOnlyHint: false, destructiveHint: true }
       );
       this.addJsonOutputTool(
