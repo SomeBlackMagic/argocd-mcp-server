@@ -170,7 +170,7 @@ test('a file that is not an argocd config is an error', (t) => {
 });
 
 test('an unknown context is an error that lists the available names', (t) => {
-  assertRejected(writeConfig(t, MULTI_CONTEXT), 'nope', /"nope".*staging.*prod/s);
+  assertRejected(writeConfig(t, MULTI_CONTEXT), 'nope', /"nope".*staging.*prod/);
 });
 
 test('a config with no contexts left reports the unknown context', (t) => {
@@ -195,7 +195,7 @@ test('a context that refers to a missing server or user is an error', (t) => {
 test('a context without a token asks the user to log in', (t) => {
   // What `argocd logout` leaves behind.
   const path = writeConfig(t, configWith().replace(`- auth-token: ${SECRET}\n  name`, '- name'));
-  assertRejected(path, 'prod', /no token.*argocd login/s);
+  assertRejected(path, 'prod', /no token.*argocd login/);
 });
 
 for (const [name, lines, server, expected] of [

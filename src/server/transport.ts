@@ -10,6 +10,12 @@ import type { Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import {
+  resolveDefaultCredentials,
+  sessionCredentials,
+  type DefaultCredentials,
+  type SessionCredentials
+} from './credentials.js';
 import { tokenRegistryFromEnv } from './tokenRegistry.js';
 import {
   applyListenerSecurity,
@@ -24,11 +30,7 @@ import { closeListener, createDrainGate, trackSession, type TrackedSession } fro
 const tokenRegistry = tokenRegistryFromEnv();
 
 export const connectStdioTransport = () => {
-  const server = createServer({
-    argocdBaseUrl: process.env.ARGOCD_BASE_URL || '',
-    argocdApiToken: process.env.ARGOCD_API_TOKEN || '',
-    tokenRegistry
-  });
+  const server = createServer({ ...resolveDefaultCredentials(), tokenRegistry });
 
   logger.info('Connecting to stdio transport');
   const transport = new StdioServerTransport();
@@ -98,10 +100,11 @@ const listen = (
   });
 };
 
-// Resolve the session-level ArgoCD credentials from headers or env.
+// Resolve the session-level ArgoCD credentials from headers or the defaults
+// (env vars or an argocd CLI context, see credentials.ts).
 //
-// The API token is only ever accepted here (x-argocd-api-token header or
-// ARGOCD_API_TOKEN env var) — never as a tool-call argument — so the secret
+// The API token is only ever accepted here (x-argocd-api-token header or the
+// configured defaults) — never as a tool-call argument — so the secret
 // stays in the transport layer and out of prompts/model context.
 //
 // The token is normally MANDATORY and the connection is rejected when it is
@@ -116,13 +119,14 @@ const listen = (
 // job (MCP_AUTH_TOKEN, see security.ts).
 const resolveCredentials = (
   req: express.Request,
-  res: express.Response
-): { argocdBaseUrl: string; argocdApiToken: string } | null => {
-  const argocdBaseUrl =
-    (req.headers['x-argocd-base-url'] as string) || process.env.ARGOCD_BASE_URL || '';
-  const argocdApiToken =
-    (req.headers['x-argocd-api-token'] as string) || process.env.ARGOCD_API_TOKEN || '';
-  if (!argocdApiToken && tokenRegistry.getSize() === 0) {
+  res: express.Response,
+  defaults: DefaultCredentials
+): SessionCredentials | null => {
+  const credentials = sessionCredentials(defaults, {
+    baseUrl: req.headers['x-argocd-base-url'] as string | undefined,
+    apiToken: req.headers['x-argocd-api-token'] as string | undefined
+  });
+  if (!credentials.argocdApiToken && tokenRegistry.getSize() === 0) {
     logger.warn(
       requestContext(req),
       'Rejected connection: no ArgoCD API token (x-argocd-api-token header or ARGOCD_API_TOKEN) and no token registry'
@@ -135,12 +139,13 @@ const resolveCredentials = (
       );
     return null;
   }
-  return { argocdBaseUrl, argocdApiToken };
+  return credentials;
 };
 
 export const connectSSETransport = (options: TransportOptions): RunningTransport => {
   const security = resolveListenerSecurity(options);
   const { port } = options;
+  const defaults = resolveDefaultCredentials();
   const app = express();
   app.use(httpAccessLog());
   registerHealthz(app);
@@ -154,7 +159,7 @@ export const connectSSETransport = (options: TransportOptions): RunningTransport
     // Same credential requirement as the http transport. Without it the handler
     // built an McpServer with empty credentials and held it until the socket
     // closed, one per connection.
-    const credentials = resolveCredentials(req, res);
+    const credentials = resolveCredentials(req, res, defaults);
     if (!credentials) return;
     const server = createServer({ ...credentials, tokenRegistry });
 
@@ -196,6 +201,7 @@ export const connectHttpTransport = (
   if (jsonResponse && !stateless) {
     throw new Error('--json-response requires --stateless.');
   }
+  const defaults = resolveDefaultCredentials();
   const app = express();
   app.use(httpAccessLog());
   registerHealthz(app);
@@ -216,7 +222,7 @@ export const connectHttpTransport = (
     if (!stateless && sessionIdFromHeader && httpTransports[sessionIdFromHeader]) {
       transport = httpTransports[sessionIdFromHeader];
     } else if (stateless || (!sessionIdFromHeader && isInitializeRequest(req.body))) {
-      const credentials = resolveCredentials(req, res);
+      const credentials = resolveCredentials(req, res, defaults);
       if (!credentials) return;
 
       // Set once the server is connected, which is before any session can initialize.

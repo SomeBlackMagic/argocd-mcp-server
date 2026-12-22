@@ -12,11 +12,10 @@ import {
   SyncRetryStrategySchema
 } from '../shared/models/schema.js';
 import { requestApproval } from './approval.js';
+import type { SessionCredentials } from './credentials.js';
 import { TokenRegistry, tokenRegistryFromEnv } from './tokenRegistry.js';
 
-type ServerInfo = {
-  argocdBaseUrl: string;
-  argocdApiToken: string;
+type ServerInfo = SessionCredentials & {
   // Optional registry mapping additional ArgoCD base URLs to their tokens. When
   // omitted, it is loaded from the ARGOCD_TOKEN_REGISTRY_PATH env var.
   tokenRegistry?: TokenRegistry;
@@ -53,9 +52,8 @@ const envFlag = (name: string): boolean =>
 export class Server extends McpServer {
   private requireApproval: boolean;
   private defaultBaseUrl: string;
-  private defaultApiToken: string;
+  private defaultApiToken: SessionCredentials['argocdApiToken'];
   private tokenRegistry: TokenRegistry;
-  private argocdClient: ArgoCDClient;
   // Cache per-credential clients to avoid rebuilding the HttpClient on every
   // call. Keyed by baseUrl + token, since the same base URL may resolve to
   // different tokens (request token vs. registry token vs. default).
@@ -69,7 +67,6 @@ export class Server extends McpServer {
     this.defaultBaseUrl = serverInfo.argocdBaseUrl;
     this.defaultApiToken = serverInfo.argocdApiToken;
     this.tokenRegistry = serverInfo.tokenRegistry ?? tokenRegistryFromEnv();
-    this.argocdClient = new ArgoCDClient(serverInfo.argocdBaseUrl, serverInfo.argocdApiToken);
 
     this.requireApproval = envFlag('MCP_REQUIRE_APPROVAL');
     const isReadOnly = envFlag('MCP_READ_ONLY');
@@ -448,7 +445,7 @@ export class Server extends McpServer {
   // tool argument and is resolved by the following precedence:
   //
   //   1. Request token  — the session token from the x-argocd-api-token header /
-  //      ARGOCD_API_TOKEN env var. If the caller supplied one, it ALWAYS wins.
+  //      ARGOCD_API_TOKEN env var / argocd CLI context. If the caller supplied one, it ALWAYS wins.
   //   2. Registry token — when no request token was supplied, look the resolved
   //      base URL up in the configured token registry (ARGOCD_TOKEN_REGISTRY)
   //      and use its token if the base URL is registered.
@@ -478,20 +475,16 @@ export class Server extends McpServer {
     const isDefaultBaseUrl =
       TokenRegistry.normalize(baseUrl) === TokenRegistry.normalize(this.defaultBaseUrl);
     const apiToken = isDefaultBaseUrl
-      ? this.defaultApiToken || this.tokenRegistry.getToken(baseUrl)
+      ? this.readDefaultToken() || this.tokenRegistry.getToken(baseUrl)
       : this.tokenRegistry.getToken(baseUrl);
 
     if (!apiToken) {
       throw new Error(
         `Missing required ArgoCD API token for base URL "${baseUrl}". ` +
-          'Provide it via the x-argocd-api-token header / ARGOCD_API_TOKEN env var, ' +
+          'Provide it via the x-argocd-api-token header, the ARGOCD_API_TOKEN env var or an ' +
+          'argocd CLI context (ARGOCD_CONTEXT), ' +
           'or register a token for this base URL in ARGOCD_TOKEN_REGISTRY.'
       );
-    }
-
-    // Fast path: default base URL with the default token — reuse the session client.
-    if (baseUrl === this.defaultBaseUrl && apiToken === this.defaultApiToken) {
-      return this.argocdClient;
     }
 
     // Cache clients keyed by baseUrl + token: the same base URL can resolve to
@@ -503,6 +496,13 @@ export class Server extends McpServer {
       this.clientCache.set(cacheKey, client);
     }
     return client;
+  }
+
+  // A token function throws when the token cannot be used, which fails the call.
+  private readDefaultToken(): string {
+    return typeof this.defaultApiToken === 'function'
+      ? this.defaultApiToken()
+      : this.defaultApiToken;
   }
 
   private addJsonOutputTool<Args extends ZodRawShape, T>(
