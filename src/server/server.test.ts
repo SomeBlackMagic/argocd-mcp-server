@@ -225,3 +225,56 @@ test('a token function is never consulted for another base URL', async () => {
   assert.equal(resolvedToken(server, OTHER_BASE_URL), 'other-token');
   assert.equal(reads, 0);
 });
+
+test('tools report the HTTP status for non-JSON, empty and unreadable error bodies', async (t) => {
+  const server = createServer({ argocdBaseUrl: DEFAULT_BASE_URL, argocdApiToken: DEFAULT_TOKEN });
+  const unreadable = new Response('unavailable', { status: 503 });
+  await unreadable.text();
+  const responses = [
+    new Response('unauthorized', { status: 401 }),
+    new Response('<html>Forbidden</html>', { status: 403 }),
+    new Response(null, { status: 404 }),
+    unreadable
+  ];
+  t.mock.method(globalThis, 'fetch', async () => responses.shift());
+  for (const [status, text] of [
+    [401, 'ArgoCD API error: 401 on GET /api/v1/applications/test: unauthorized'],
+    [403, 'ArgoCD API error: 403 on GET /api/v1/applications/test: <html>Forbidden</html>'],
+    [404, 'ArgoCD API error: 404 on GET /api/v1/applications/test'],
+    [503, 'ArgoCD API error: 503 on GET /api/v1/applications/test']
+  ]) {
+    const result = await callTool(server, 'get_application', { applicationName: 'test' });
+    assert.deepEqual(result, {
+      isError: true,
+      _meta: { argocdHttpStatus: status },
+      content: [{ type: 'text', text }]
+    });
+  }
+});
+
+test('regular and streaming tools return the Argo CD error message and HTTP status', async (t) => {
+  const server = createServer({ argocdBaseUrl: DEFAULT_BASE_URL, argocdApiToken: DEFAULT_TOKEN });
+  const body = JSON.stringify({
+    error: 'permission denied',
+    code: 7,
+    message: 'permission denied',
+    details: [{ reason: 'x'.repeat(70000), resource: 'test' }]
+  });
+  t.mock.method(globalThis, 'fetch', async () => new Response(body, { status: 403 }));
+  for (const [tool, path] of [
+    ['get_application', '/api/v1/applications/test'],
+    ['get_application_workload_logs', '/api/v1/applications/test/logs']
+  ]) {
+    const result = await callTool(server, tool, {
+      applicationName: 'test',
+      applicationNamespace: 'argocd',
+      resourceRef: { kind: 'Pod', name: 'api', namespace: 'prod', group: '', version: 'v1' },
+      container: 'api'
+    });
+    assert.deepEqual(result, {
+      isError: true,
+      _meta: { argocdHttpStatus: 403 },
+      content: [{ type: 'text', text: `ArgoCD API error: 403 on GET ${path}: permission denied` }]
+    });
+  }
+});

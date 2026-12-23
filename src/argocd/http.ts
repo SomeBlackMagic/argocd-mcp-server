@@ -8,13 +8,13 @@ type SearchParams = Record<string, string | number | boolean | undefined | null>
 
 const MAX_ERROR_TEXT = 500;
 
-export class ArgoCDApiError extends Error {
+export class ArgoCDHttpError extends Error {
   constructor(
-    public readonly status: number,
+    readonly status: number,
     message: string
   ) {
     super(message);
-    this.name = 'ArgoCDApiError';
+    this.name = 'ArgoCDHttpError';
   }
 }
 
@@ -36,10 +36,15 @@ const errorDetail = (text: string): string => {
   return ((detail as string | undefined) ?? text.trim()).slice(0, MAX_ERROR_TEXT);
 };
 
-const apiError = (response: Response, method: string, url: URL, detail: string) => {
+const errorMessage = (
+  response: Response,
+  init: RequestInit | undefined,
+  url: URL,
+  detail: string
+): string => {
   const status = [response.status, response.statusText].filter(Boolean).join(' ');
-  const summary = `ArgoCD API error: ${status} on ${method} ${url.pathname}`;
-  return new ArgoCDApiError(response.status, detail ? `${summary}: ${detail}` : summary);
+  const summary = `ArgoCD API error: ${status} on ${init?.method ?? 'GET'} ${url.pathname}`;
+  return detail ? `${summary}: ${detail}` : summary;
 };
 
 export class HttpClient {
@@ -56,11 +61,11 @@ export class HttpClient {
     };
   }
 
-  private async request<R>(
+  private async fetchResponse(
     url: string,
     params?: SearchParams,
     init?: RequestInit
-  ): Promise<HttpResponse<R>> {
+  ): Promise<Response> {
     const urlObject = this.absUrl(url);
     if (params) {
       Object.entries(params).forEach(([key, value]) => {
@@ -71,19 +76,25 @@ export class HttpClient {
       ...init,
       headers: { ...init?.headers, ...this.headers }
     });
-    const method = init?.method ?? 'GET';
-    const text = await response.text();
     if (!response.ok) {
-      throw apiError(response, method, urlObject, errorDetail(text));
+      const body = await response.text().catch(() => '');
+      const message = errorMessage(response, init, urlObject, errorDetail(body));
+      throw new ArgoCDHttpError(response.status, message);
     }
+    return response;
+  }
+
+  private async request<R>(
+    url: string,
+    params?: SearchParams,
+    init?: RequestInit
+  ): Promise<HttpResponse<R>> {
+    const response = await this.fetchResponse(url, params, init);
+    const text = await response.text();
     const body = parseJson(text);
     if (body === undefined) {
-      throw apiError(
-        response,
-        method,
-        urlObject,
-        `response is not JSON: ${text.trim().slice(0, MAX_ERROR_TEXT)}`
-      );
+      const detail = `response is not JSON: ${text.trim().slice(0, MAX_ERROR_TEXT)}`;
+      throw new Error(errorMessage(response, init, this.absUrl(url), detail));
     }
     return {
       status: response.status,
@@ -98,27 +109,15 @@ export class HttpClient {
     cb?: (chunk: R) => void,
     init?: RequestInit
   ) {
-    const urlObject = this.absUrl(url);
-    if (params) {
-      Object.entries(params).forEach(([key, value]) => {
-        urlObject.searchParams.set(key, value?.toString() || '');
-      });
-    }
-    const response = await fetch(urlObject, {
-      ...init,
-      headers: { ...init?.headers, ...this.headers }
-    });
-    const method = init?.method ?? 'GET';
-    if (!response.ok) {
-      throw apiError(response, method, urlObject, errorDetail(await response.text()));
-    }
+    const response = await this.fetchResponse(url, params, init);
     const handleLine = (line: string) => {
       if (!line.trim()) return;
       const json = JSON.parse(line);
       // The status is already sent when a stream fails midway, so ArgoCD
       // reports the failure as a line of its own.
       if (json.error) {
-        throw apiError(response, method, urlObject, `stream failed: ${errorDetail(line)}`);
+        const detail = `stream failed: ${errorDetail(line)}`;
+        throw new Error(errorMessage(response, init, this.absUrl(url), detail));
       }
       cb?.(json.result);
     };

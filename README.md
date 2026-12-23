@@ -69,6 +69,8 @@ When ArgoCD rejects a request, the tool call fails (`isError: true`) with the HT
 ArgoCD API error: 403 Forbidden on POST /api/v1/applications/guestbook/sync: cannot sync: blocked by sync window
 ```
 
+The result's `_meta.argocdHttpStatus` holds the HTTP status as a number.
+
 `get_resources` reads several resources at once. If only some of them fail, it returns the rest and puts an object with `resourceRef` and `error` in place of each failed one.
 
 ### Sync Parameters
